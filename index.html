@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#ffffff">
+<title>mp4mp3 — 영상에서 소리만 빼기</title>
+<meta name="description" content="영상 고르고 버튼 한 번이면 소리만 저장">
+
+<meta property="og:type" content="website">
+<meta property="og:title" content="mp4mp3">
+<meta property="og:description" content="영상 고르고 버튼 한 번이면 소리만 저장">
+<meta property="og:image" content="https://jjuyalove.github.io/mp4mp3/og-image.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="mp4mp3">
+<meta name="twitter:description" content="영상 고르고 버튼 한 번이면 소리만 저장">
+<meta name="twitter:image" content="https://jjuyalove.github.io/mp4mp3/og-image.png">
+
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- ① 카톡 인앱 브라우저 안내 -->
+<section class="screen kakao" id="viewKakao" hidden>
+  <div class="kakao-inner">
+    <div class="kakao-emoji" aria-hidden="true">🌐</div>
+    <h2 class="kakao-title">크롬에서 열어 주세요</h2>
+    <p class="kakao-desc">카톡 안에서는 소리 저장이<br>안 될 수 있어요</p>
+    <button type="button" class="btn btn-chrome" id="btnChrome">
+      <span class="btn-emoji" aria-hidden="true">🌐</span> 크롬으로 열기
+    </button>
+    <p class="kakao-hint" id="chromeHint">안 열리면 오른쪽 위 <svg class="vdots" viewBox="0 0 6 20" width="6" height="20" role="img" aria-label="점 세 개 메뉴"><circle cx="3" cy="3" r="2"/><circle cx="3" cy="10" r="2"/><circle cx="3" cy="17" r="2"/></svg> → <b>다른 브라우저로 열기</b> 를 눌러 주세요</p>
+  </div>
+</section>
+
+<!-- ② 본 화면 -->
+<main class="app" id="viewApp">
+
+  <header class="brand">
+    <h1 class="brand-name">mp4 <span class="brand-arrow">→</span> mp3</h1>
+    <p class="brand-sub">영상에서 소리만 빼기</p>
+  </header>
+
+  <section class="card" id="card" aria-live="polite" aria-atomic="true">
+    <div class="card-emoji" id="statusIcon" aria-hidden="true">🎬</div>
+    <p class="status" id="statusText">영상을 골라 주세요</p>
+    <p class="file-line" id="fileLine"></p>
+    <p class="sub" id="subText">사진첩에서 영상을 고르면 소리만 뽑아 드려요</p>
+    <div class="progress" id="progressWrap" hidden>
+      <div class="progress-fill" id="progressBar"></div>
+    </div>
+    <p class="pct" id="progressPct"></p>
+  </section>
+
+  <div class="buttons">
+    <label class="btn btn-pick" id="pickBtn" for="fileInput" role="button" tabindex="0">
+      <span class="btn-emoji" aria-hidden="true">🖼️</span> 갤러리에서 영상 고르기
+    </label>
+    <input class="visually-hidden" type="file" id="fileInput" accept="video/*">
+
+    <button type="button" class="btn btn-save" id="saveBtn" disabled>
+      <span class="btn-emoji" aria-hidden="true">💾</span> 소리 저장하기
+    </button>
+
+    <button type="button" class="btn btn-reset" id="resetBtn">
+      <span class="btn-emoji" aria-hidden="true">🔄</span> 다시 하기
+    </button>
+  </div>
+
+</main>
+
+<!-- ③ 저장 완료 화면 -->
+<section class="complete" id="viewComplete" hidden>
+  <div class="complete-inner">
+    <h2 class="complete-title">🎉 소리 저장 완료!</h2>
+
+    <div class="player-box">
+      <audio id="completeAudio" controls playsinline preload="metadata"></audio>
+    </div>
+
+    <div class="ok-strip">✅ 저장되었어요</div>
+    <p class="complete-note" id="completeNote" hidden></p>
+
+    <div class="complete-buttons">
+      <button type="button" class="btn btn-share" id="btnShare">
+        <span class="btn-emoji" aria-hidden="true">💬</span> 공유하기
+      </button>
+      <button type="button" class="btn btn-home" id="btnHome">
+        <span class="btn-emoji" aria-hidden="true">🏠</span> 처음으로
+      </button>
+    </div>
+
+    <p class="share-hint" id="shareHint" hidden></p>
+  </div>
+</section>
+
+<script src="vendor/lame.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
