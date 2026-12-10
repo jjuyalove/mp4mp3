@@ -39,25 +39,20 @@ body {
 }
 
 /* ---------- 브랜드 ---------- */
-.brand { text-align: center; }
+.brand { text-align: center; padding-bottom: 16px; }
 
 .brand-name {
-  margin: 0;
+  margin: 0 auto;
+  max-width: 100%;
   font-size: 40px;
   font-weight: 900;
-  letter-spacing: -0.03em;
-  line-height: 1.05;
+  letter-spacing: -0.045em;
+  line-height: 1.2;
   color: #0b0c0f;
+  word-break: keep-all;
+  text-wrap: balance;
 }
-.brand-arrow { color: var(--pick); }
-
-.brand-sub {
-  margin: 2px 0 0;
-  font-size: 19px;
-  font-weight: 700;
-  color: var(--muted);
-  letter-spacing: -0.01em;
-}
+.brand-key { white-space: nowrap; }
 
 /* ---------- 본 화면 ---------- */
 .app {
@@ -403,7 +398,6 @@ body.is-complete .app { display: none; }
 @media (max-height: 730px) {
   .app { gap: 9px; padding-top: 6px; }
   .brand-name { font-size: 34px; }
-  .brand-sub { font-size: 17px; }
   .card { padding: 9px 12px 8px; border-radius: 20px; }
   .card-emoji { font-size: 32px; }
   .status { font-size: 25px; }
@@ -424,5 +418,5 @@ body.is-complete .app { display: none; }
 @media (max-width: 340px) {
   .btn { font-size: 21px; }
   .status { font-size: 23px; }
-  .brand-name { font-size: 31px; }
+  .brand-name { font-size: 33px; }
 }

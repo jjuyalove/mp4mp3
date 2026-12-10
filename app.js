@@ -55,6 +55,15 @@
   };
 
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  // setTimeout(0)은 1ms 넘게 늦게 깨어나므로, 읽기 콜백에 자리를 비켜 줄 때는 가벼운 tick을 쓴다
+  var tick = (function () {
+    var ch = new MessageChannel(), queue = [];
+    ch.port1.onmessage = function () { var f = queue.shift(); if (f) f(); };
+    return function () {
+      return new Promise(function (res) { queue.push(res); ch.port2.postMessage(0); });
+    };
+  })();
   function cancelled() { var e = new Error('cancelled'); e.cancelled = true; return e; }
   function check(my) { if (my !== token) throw cancelled(); }
 
@@ -65,6 +74,7 @@
     els.sub.textContent = sub || '';
     els.card.classList.toggle('is-error', tone === 'error');
     els.card.classList.toggle('is-ok', tone === 'ok');
+    els.card.hidden = false;          // 상태가 있을 때만 카드를 보여 준다
   }
 
   function setFileLine(name) {
@@ -106,6 +116,7 @@
     stopElapsed();
     var t0 = Date.now();
     elapsedTimer = setInterval(function () {
+      if (!els.progress.hidden && !els.progress.classList.contains('is-indet')) return;
       var s = Math.floor((Date.now() - t0) / 1000);
       if (s >= 2) els.pct.textContent = '조금 걸려요 · ' + s + '초';
     }, 500);
@@ -119,6 +130,7 @@
     setFileLine('');
     progressOff();
     setBusy(false);
+    els.card.hidden = true;           // 첫 화면에는 제목과 버튼만
   }
 
   /* ---------------- 카톡 인앱 브라우저 안내 ---------------- */
@@ -157,7 +169,507 @@
     }
   }
 
-  /* ---------------- 디코딩 ---------------- */
+  /* ================= MP4(ISOBMFF) 빠른 길 =================
+   * 영상을 통째로 읽지 않는다.
+   *  1) top-level 박스만 훑어 moov 위치를 찾고 (mdat 본문은 건너뜀)
+   *  2) moov 안의 표(mvhd/mdhd/stbl)만 읽어 오디오 샘플의 바이트 위치를 계산
+   *  3) 그 위치들만 file.slice()로 읽어 WebCodecs AudioDecoder로 디코딩
+   * 영상 프레임은 한 바이트도 메모리에 올리지 않는다.
+   */
+  var ASC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
+
+  function isoLike(file) {
+    var n = (file.name || '').toLowerCase();
+    if (/\.(mp4|m4v|mov|m4a|3gp|3g2)$/.test(n)) return true;
+    var t = (file.type || '').toLowerCase();
+    return /^(video|audio)\/(mp4|quicktime|x-m4a|3gpp)$/.test(t);
+  }
+
+  function readBytes(file, start, end) {
+    return file.slice(start, end).arrayBuffer().then(function (b) { return new Uint8Array(b); });
+  }
+
+  function u32(u8, o) { return ((u8[o] << 24) | (u8[o + 1] << 16) | (u8[o + 2] << 8) | u8[o + 3]) >>> 0; }
+  function u16(u8, o) { return (u8[o] << 8) | u8[o + 1]; }
+  function u64(u8, o) { return u32(u8, o) * 4294967296 + u32(u8, o + 4); }
+  function fourcc(u8, o) {
+    return String.fromCharCode(u8[o], u8[o + 1], u8[o + 2], u8[o + 3]);
+  }
+
+  // 한 구간의 박스 목록 (헤더만 해석)
+  function boxesIn(u8, start, end) {
+    var list = [], p = start, n = 0;
+    while (p + 8 <= end && n++ < 20000) {
+      var size = u32(u8, p);
+      var type = fourcc(u8, p + 4);
+      var hdr = 8;
+      if (size === 1) {
+        if (p + 16 > end) break;
+        size = u64(u8, p + 8);
+        hdr = 16;
+      } else if (size === 0) {
+        size = end - p;
+      }
+      if (size < hdr || p + size > end) break;
+      list.push({ type: type, body: p + hdr, end: p + size });
+      p += size;
+    }
+    return list;
+  }
+
+  function pickBox(list, type) {
+    for (var i = 0; i < list.length; i++) if (list[i].type === type) return list[i];
+    return null;
+  }
+
+  function findBoxDeep(u8, start, end, type, depth) {
+    var kids = boxesIn(u8, start, end);
+    var hit = pickBox(kids, type);
+    if (hit) return hit;
+    if ((depth || 0) > 2) return null;
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].type === 'wave' || kids[i].type === 'sinf') {
+        var deep = findBoxDeep(u8, kids[i].body, kids[i].end, type, (depth || 0) + 1);
+        if (deep) return deep;
+      }
+    }
+    return null;
+  }
+
+  // 파일 앞에서부터 박스 헤더만 읽어 moov를 찾는다 (mdat은 크기만 보고 건너뜀)
+  async function findMoov(file) {
+    var p = 0, size = file.size, n = 0;
+    while (p + 8 <= size && n++ < 64) {
+      var head = await readBytes(file, p, Math.min(size, p + 16));
+      if (head.length < 8) return null;
+      var len = u32(head, 0);
+      var type = fourcc(head, 4);
+      var hdr = 8;
+      if (len === 1) {
+        if (head.length < 16) return null;
+        len = u64(head, 8);
+        hdr = 16;
+      } else if (len === 0) {
+        len = size - p;
+      }
+      if (len < hdr || p + len > size) return null;
+      if (type === 'moov') return { start: p, end: p + len };
+      p += len;
+    }
+    return null;
+  }
+
+  /* --- esds(오디오 설정) 해석 --- */
+  function descHeader(u8, off, end) {
+    var tag = u8[off++];
+    var size = 0, b, n = 0;
+    while (off < end && n++ < 4) {
+      b = u8[off++];
+      size = (size << 7) | (b & 0x7f);
+      if (!(b & 0x80)) break;
+    }
+    return { tag: tag, size: size, body: off, next: Math.min(end, off + size) };
+  }
+
+  function findDesc(u8, off, end, tag) {
+    var n = 0;
+    while (off + 2 <= end && n++ < 16) {
+      var at = off;
+      var d = descHeader(u8, at, end);
+      if (d.tag === tag) return d;
+      off = d.next;
+      if (off <= at) break;
+    }
+    return null;
+  }
+
+  function parseEsds(u8, box) {
+    var es = findDesc(u8, box.body + 4, box.end, 3);   // ES_Descriptor
+    if (!es || es.body + 3 > es.next) return null;
+    var flags = u8[es.body + 2];
+    var p = es.body + 3;
+    if (flags & 0x80) p += 2;                          // dependsOn_ES_ID
+    if (flags & 0x40) p += 1 + u8[p];                   // URL
+    if (flags & 0x20) p += 2;                          // OCR_ES_Id
+    var dc = findDesc(u8, p, es.next, 4);               // DecoderConfigDescriptor
+    if (!dc) return null;
+    var oti = u8[dc.body];
+    var asc = null;
+    var dsi = descHeader(u8, dc.body + 13, dc.next);     // DecoderSpecificInfo
+    if (dsi.tag === 5 && dsi.next > dsi.body) asc = u8.slice(dsi.body, dsi.next);
+    return { oti: oti, asc: asc };
+  }
+
+  function codecName(oti, asc) {
+    if (oti === 0x69 || oti === 0x6b) return 'mp3';
+    var aot = 2;
+    if (asc && asc.length) {
+      aot = asc[0] >> 3;
+      if (aot === 31 && asc.length > 1) aot = 32 + (((asc[0] & 0x07) << 3) | (asc[1] >> 5));
+    }
+    return 'mp4a.' + oti.toString(16) + '.' + aot;
+  }
+
+  /* --- moov → 길이 + 오디오 트랙 표 --- */
+  function moovDuration(u8, moov) {
+    var mvhd = pickBox(boxesIn(u8, moov.body, moov.end), 'mvhd');
+    if (!mvhd) return null;
+    var v = u8[mvhd.body];
+    var ts = v === 1 ? u32(u8, mvhd.body + 20) : u32(u8, mvhd.body + 12);
+    var dur = v === 1 ? u64(u8, mvhd.body + 24) : u32(u8, mvhd.body + 16);
+    if (!ts || !dur || dur === 4294967295) return null;
+    return dur / ts;
+  }
+
+  function parseStbl(u8, stbl, mdhd) {
+    var kids = boxesIn(u8, stbl.body, stbl.end);
+    var stsd = pickBox(kids, 'stsd'), stts = pickBox(kids, 'stts'), stsc = pickBox(kids, 'stsc');
+    var stsz = pickBox(kids, 'stsz'), stz2 = pickBox(kids, 'stz2');
+    var stco = pickBox(kids, 'stco'), co64 = pickBox(kids, 'co64');
+    if (!stsd || (!stsz && !stz2) || (!stco && !co64) || !stsc || !stts) return null;
+
+    var mv = u8[mdhd.body];
+    var mdTs = mv === 1 ? u32(u8, mdhd.body + 20) : u32(u8, mdhd.body + 12);
+    if (!mdTs) return null;
+
+    // stsd: 첫 번째 오디오 샘플 항목
+    if (u32(u8, stsd.body + 4) < 1) return null;
+    var entryStart = stsd.body + 8;
+    if (entryStart + 36 > stsd.end) return null;
+    var entrySize = u32(u8, entryStart);
+    var entryEnd = Math.min(entryStart + entrySize, stsd.end);
+    var entryType = fourcc(u8, entryStart + 4);
+
+    var channels = u16(u8, entryStart + 24) || 2;
+    var rate = u32(u8, entryStart + 32) / 65536;
+    var ver = u16(u8, entryStart + 16);
+    var extra = ver === 1 ? 16 : ver === 2 ? 36 : 0;
+    var childStart = Math.min(entryStart + 36 + extra, entryEnd);
+    var entryKids = boxesIn(u8, childStart, entryEnd);
+
+    var esds = pickBox(entryKids, 'esds') || findBoxDeep(u8, childStart, entryEnd, 'esds', 0);
+    var parsed = esds ? parseEsds(u8, esds) : null;
+    var codec = parsed ? codecName(parsed.oti, parsed.asc) : (entryType === 'mp4a' ? 'mp4a.40.2' : entryType);
+    if (!parsed && entryType !== 'mp4a') return null;    // AAC 외(ALAC 등)는 느린 길로
+    var asc = parsed && parsed.asc ? parsed.asc : null;
+
+    // ASC 안의 샘플레이트가 있으면 그쪽이 실제 출력 레이트 (AOT 5비트 + 인덱스 4비트)
+    if (asc && asc.length >= 2) {
+      var idx = ((asc[0] & 0x07) << 1) | (asc[1] >> 7);
+      if (idx < ASC_RATES.length && (!rate || Math.abs(ASC_RATES[idx] - rate) > 1)) rate = ASC_RATES[idx];
+    }
+
+    // 샘플 크기
+    var sizeFixed = 0, sizeCount = 0, sizeStart = 0, packed = 0;
+    if (stsz) {
+      sizeFixed = u32(u8, stsz.body + 4);
+      sizeCount = u32(u8, stsz.body + 8);
+      sizeStart = stsz.body + 12;
+      if (sizeStart + sizeCount * 4 > stsz.end && !sizeFixed) return null;
+    } else {
+      packed = u8[stz2.body + 7];
+      sizeCount = u32(u8, stz2.body + 8);
+      sizeStart = stz2.body + 12;
+      if (!packed) return null;
+    }
+    if (!sizeCount) return null;
+
+    function sizeAt(i) {
+      if (sizeFixed) return sizeFixed;
+      if (!packed) return u32(u8, sizeStart + i * 4);      // stsz 32비트 표
+      if (packed === 16) return u16(u8, sizeStart + i * 2);
+      if (packed === 8) return u8[sizeStart + i];
+      if (packed === 4) { var b = u8[sizeStart + (i >> 1)]; return (i & 1) ? (b & 0x0f) : (b >> 4); }
+      return 0;
+    }
+
+    // 청크별 샘플 수
+    var chunkCount = stco ? u32(u8, stco.body + 4) : u32(u8, co64.body + 4);
+    if (!chunkCount) return null;
+    var scCount = u32(u8, stsc.body + 4);
+    if (!scCount) return null;
+    var chunkSamples = new Uint32Array(chunkCount);
+    for (var k = 0; k < scCount; k++) {
+      var first = u32(u8, stsc.body + 8 + k * 12);
+      var spc = u32(u8, stsc.body + 8 + k * 12 + 4);
+      var nextFirst = k + 1 < scCount ? u32(u8, stsc.body + 8 + (k + 1) * 12) : chunkCount + 1;
+      var to = Math.min(nextFirst - 1, chunkCount);
+      for (var c = first; c <= to; c++) if (c >= 1) chunkSamples[c - 1] = spc;
+    }
+
+    var chunks = [], si = 0;
+    for (var ch = 0; ch < chunkCount && si < sizeCount; ch++) {
+      var cnt = chunkSamples[ch];
+      if (!cnt) continue;
+      cnt = Math.min(cnt, sizeCount - si);
+      var off = stco ? u32(u8, stco.body + 8 + ch * 4) : u64(u8, co64.body + 8 + ch * 8);
+      var bytes = 0;
+      for (var q = 0; q < cnt; q++) bytes += sizeAt(si + q);
+      if (off > 0 && bytes > 0) chunks.push({ offset: off, first: si, count: cnt, bytes: bytes });
+      si += cnt;
+    }
+    if (!chunks.length) return null;
+
+    // 시간표(stts)
+    var sttsN = u32(u8, stts.body + 4);
+    var table = [];
+    for (var s = 0; s < sttsN && s < 256; s++) {
+      table.push({ count: u32(u8, stts.body + 8 + s * 8), delta: u32(u8, stts.body + 12 + s * 8) });
+    }
+    if (!table.length) table.push({ count: sizeCount, delta: 1024 });
+
+    return {
+      codec: codec,
+      asc: asc,
+      channels: channels,
+      sampleRate: rate,
+      timescale: mdTs,
+      totalSamples: sizeCount,
+      chunks: chunks,
+      stts: table,
+      sizeAt: sizeAt
+    };
+  }
+
+  // moov 전체를 읽어(보통 수백 KB) 길이와 오디오 표를 뽑는다
+  async function probeIso(file) {
+    var m = await findMoov(file);
+    if (!m) return null;
+    var u8 = await readBytes(file, m.start, m.end);
+    var top = boxesIn(u8, 0, u8.length);
+    var moov = pickBox(top, 'moov') || { body: 8, end: u8.length };
+    var info = { duration: moovDuration(u8, moov), audio: null };
+    var kids = boxesIn(u8, moov.body, moov.end);
+    for (var i = 0; i < kids.length; i++) {
+      if (kids[i].type !== 'trak') continue;
+      var trak = kids[i];
+      var mdia = pickBox(boxesIn(u8, trak.body, trak.end), 'mdia');
+      if (!mdia) continue;
+      var mk = boxesIn(u8, mdia.body, mdia.end);
+      var hdlr = pickBox(mk, 'hdlr');
+      if (!hdlr || hdlr.body + 12 > hdlr.end) continue;
+      if (fourcc(u8, hdlr.body + 8) !== 'soun') continue;
+      var mdhd = pickBox(mk, 'mdhd');
+      var minf = pickBox(mk, 'minf');
+      if (!mdhd || !minf) continue;
+      var stbl = pickBox(boxesIn(u8, minf.body, minf.end), 'stbl');
+      if (!stbl) continue;
+      try {
+        info.audio = parseStbl(u8, stbl, mdhd);
+      } catch (e) {
+        info.audio = null;
+      }
+      if (info.audio) return info;
+    }
+    return info;
+  }
+
+  function drainDecoder(dec, low) {
+    return new Promise(function (res) {
+      (function poll() {
+        if (dec.decodeQueueSize <= low) { res(); return; }
+        setTimeout(poll, 1);
+      })();
+    });
+  }
+
+  function linearResample(src, from, to) {
+    var outLen = Math.max(1, Math.round(src.length * to / from));
+    var out = new Float32Array(outLen);
+    var step = from / to;
+    for (var i = 0; i < outLen; i++) {
+      var x = i * step;
+      var i0 = x | 0;
+      var frac = x - i0;
+      var a = src[i0] || 0;
+      var b = src[i0 + 1] !== undefined ? src[i0 + 1] : a;
+      out[i] = a + (b - a) * frac;
+    }
+    return out;
+  }
+
+  function pcmBuffer(channels, rate) {
+    var len = channels[0] ? channels[0].length : 0;
+    for (var c = 0; c < channels.length; c++) {
+      if (channels[c].length !== len) {
+        var fix = new Float32Array(len);
+        fix.set(channels[c].subarray(0, Math.min(channels[c].length, len)));
+        channels[c] = fix;
+      }
+    }
+    return {
+      numberOfChannels: channels.length,
+      sampleRate: rate,
+      length: len,
+      duration: len / rate,
+      getChannelData: function (i) { return channels[i]; }
+    };
+  }
+
+  // 오디오 샘플 바이트만 읽어 AudioDecoder로 디코딩
+  async function decodeFast(file, audio, my, onProgress) {
+    var Ctor = window.AudioDecoder;
+    if (!Ctor) throw new Error('AudioDecoder 없음');
+
+    var rate = Math.round(audio.sampleRate) || 44100;
+    var init = { codec: audio.codec, sampleRate: rate, numberOfChannels: audio.channels > 1 ? 2 : 1 };
+    if (audio.asc && audio.asc.length && audio.codec !== 'mp3') init.description = audio.asc.slice(0);
+
+    var sup = null;
+    try { sup = await Ctor.isConfigSupported(init); } catch (e) { sup = null; }
+    if (!sup || !sup.supported) throw new Error('미지원 코덱 ' + init.codec);
+
+    var failure = null;
+    var outRate = rate;
+    var chans = null;              // 디코딩 결과를 바로 담는 채널 버퍼 (중간 배열을 쌓지 않는다)
+    var filled = 0;
+
+    // 전체 길이를 미리 계산해 한 번만 잡아 둔다 (stts 합 × 샘플레이트)
+    var durUnits = 0;
+    for (var su = 0; su < audio.stts.length; su++) durUnits += audio.stts[su].count * audio.stts[su].delta;
+    var estFrames = Math.min(Math.ceil(durUnits / audio.timescale * rate) + 4096, rate * 60 * 60 * 2);
+
+    function growTo(n) {
+      if (!chans) return;
+      var cap = Math.max(n, Math.ceil(chans[0].length * 1.5));
+      for (var gc = 0; gc < chans.length; gc++) {
+        var bigger = new Float32Array(cap);
+        bigger.set(chans[gc].subarray(0, filled));
+        chans[gc] = bigger;
+      }
+    }
+
+    function onChunk(ad) {
+      try {
+        var f = ad.numberOfFrames, nch = ad.numberOfChannels;
+        if (!f || !nch) return;
+        if (!chans) {
+          chans = [];
+          for (var c0 = 0; c0 < nch; c0++) chans.push(new Float32Array(Math.max(estFrames, f)));
+        }
+        if (filled + f > chans[0].length) growTo(filled + f);
+        for (var c = 0; c < nch; c++) {
+          var dest = chans[c] ? chans[c].subarray(filled, filled + f) : null;
+          if (!dest) continue;
+          try { ad.copyTo(dest, { planeIndex: c, format: 'f32-planar' }); }
+          catch (e1) { ad.copyTo(dest, { planeIndex: c }); }
+        }
+        if (ad.sampleRate) outRate = ad.sampleRate;
+        filled += f;
+      } catch (e2) {
+        failure = 'output: ' + ((e2 && e2.message) || 'error');
+      } finally {
+        try { ad.close(); } catch (e3) {}
+      }
+    }
+
+    var dec = new Ctor({
+      output: onChunk,
+      error: function (e) { failure = 'decoder: ' + ((e && e.message) || 'error'); }
+    });
+    dec.configure(init);
+
+    var sizes = audio.sizeAt;
+    var chunks = audio.chunks;
+    var stts = audio.stts;
+    var tsIdx = 0, tsLeft = stts[0].count, tUnits = 0;
+    var si = 0, painted = 0;
+    var total = audio.totalSamples || 1;
+
+    // 오디오 청크를 '읽기 단위'로 묶는다 (붙어 있는 청크만, 영상 구간은 건드리지 않음)
+    var units = [];
+    for (var ui = 0; ui < chunks.length; ui++) {
+      var uc = chunks[ui];
+      var uEnd = uc.offset + uc.bytes;
+      var prev = units[units.length - 1];
+      if (prev && uc.offset >= prev.end && uc.offset - prev.end <= 1024 && uEnd - prev.start <= 512 * 1024) {
+        prev.end = uEnd;
+        prev.chunks.push(ui);
+      } else {
+        units.push({ start: uc.offset, end: uEnd, chunks: [ui] });
+      }
+    }
+
+    // 읽기는 여러 개를 동시에 요청해 기다리는 시간을 겹치고, 디코딩은 순서대로
+    var BATCH = 80;
+    function readUnits(from) {
+      var jobs = [];
+      for (var j = from; j < Math.min(from + BATCH, units.length); j++) {
+        var u = units[j];
+        jobs.push(readBytes(file, u.start, u.end));
+      }
+      return Promise.all(jobs);
+    }
+
+    function decodeUnit(u, data) {
+      for (var qi = 0; qi < u.chunks.length; qi++) {
+        var ch = chunks[u.chunks[qi]];
+        var pos = ch.offset - u.start;
+        for (var k = 0; k < ch.count; k++) {
+          var sz = sizes(si);
+          if (!sz || pos + sz > data.length) throw new Error('샘플 위치 오류');
+          var delta = tsLeft > 0 ? stts[tsIdx].delta : 1024;
+          dec.decode(new EncodedAudioChunk({
+            type: 'key',
+            timestamp: Math.round(tUnits * 1e6 / audio.timescale),
+            duration: Math.round(delta * 1e6 / audio.timescale),
+            data: data.subarray(pos, pos + sz)
+          }));
+          pos += sz;
+          si++;
+          tUnits += delta;
+          if (--tsLeft === 0 && tsIdx + 1 < stts.length) { tsIdx++; tsLeft = stts[tsIdx].count; }
+        }
+      }
+    }
+
+    try {
+      var nextRead = readUnits(0);
+      for (var from = 0; from < units.length; from += BATCH) {
+        var buffers = await nextRead;
+        if (my !== token) throw cancelled();
+        var to = Math.min(from + BATCH, units.length);
+        nextRead = to < units.length ? readUnits(to) : null;
+
+        for (var bi = 0; bi < buffers.length; bi++) {
+          decodeUnit(units[from + bi], buffers[bi]);
+          if (dec.decodeQueueSize > 64) await drainDecoder(dec, 32);
+          else if ((bi & 3) === 3) await tick();          // 읽기 콜백이 끼어들 틈
+          if (my !== token) throw cancelled();
+        }
+        buffers = null;
+
+        if (performance.now() - painted > 70) {
+          painted = performance.now();
+          onProgress(si / total);
+        }
+      }
+
+      await dec.flush();
+    } finally {
+      try { dec.close(); } catch (e4) {}
+    }
+
+    if (my !== token) throw cancelled();
+    if (failure) throw new Error(failure);
+    if (!filled || !chans) throw new Error('디코딩된 소리 없음');
+
+    // 남은 자리 잘라 내고 그대로 PCM 버퍼로
+    for (var tr = 0; tr < chans.length; tr++) chans[tr] = chans[tr].subarray(0, filled);
+
+    // LAME이 다루지 못하는 샘플레이트(96k/88.2k/64k/7.35k)만 선형 보간으로 맞춘다
+    var out = outRate || rate;
+    if (LAME_RATES.indexOf(out) < 0) {
+      var target = out > 48000 ? 48000 : (out < 8000 ? 8000 : 44100);
+      for (var c4 = 0; c4 < chans.length; c4++) chans[c4] = linearResample(chans[c4], out, target);
+      out = target;
+    }
+
+    onProgress(1);
+    return pcmBuffer(chans, out);
+  }
+
+  /* ---------------- 디코딩(폴백) ---------------- */
   function makeCtx(rate) {
     var AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) throw new Error('AudioContext 없음');
@@ -413,7 +925,14 @@
     }
 
     // 길이 먼저 확인 — 60분 넘으면 디코딩하지 않고 바로 안내
-    var guessed = await readDuration(file);
+    // MP4/MOV는 moov만 읽어 길이를 바로 알 수 있어 video 메타데이터 대기를 건너뛴다
+    var iso = null;
+    if (isoLike(file)) {
+      try { iso = await probeIso(file); } catch (e) { iso = null; }
+      if (my !== token) return;
+    }
+
+    var guessed = (iso && iso.duration) || await readDuration(file);
     if (my !== token) return;
     if (guessed && guessed > MAX_SECONDS + 1) {
       stopElapsed(); progressOff();
@@ -424,24 +943,48 @@
 
     var buf = null;
 
-    // 1차: 44.1kHz 컨텍스트로 디코딩(MP3 인코더에 맞는 샘플레이트)
-    try {
-      job.ctx = makeCtx(44100);
-      buf = await decodeWith(job.ctx, await file.arrayBuffer());
-    } catch (e) {
-      if (job.ctx) { try { job.ctx.close(); } catch (e2) {} job.ctx = null; }
+    // 0차(빠른 길): 영상 데이터는 건너뛰고 오디오 샘플만 읽어 디코딩
+    if (iso && iso.audio && window.AudioDecoder) {
+      setStatus('⏳', '영상 확인 중이에요…', '영상은 건너뛰고 소리만 읽고 있어요');
+      progressSet(0, '0%');
+      try {
+        buf = await decodeFast(file, iso.audio, my, function (r) { progressSet(r); });
+        if (window.console && console.info) console.info('mp4mp3: 빠른 길로 소리를 읽었어요');
+      } catch (e) {
+        if (e && e.cancelled) return;
+        if (window.console && console.info) console.info('mp4mp3: 빠른 길 실패 → 기본 방식', e && e.message);
+        buf = null;
+      }
+      if (my !== token) return;
     }
 
-    if (my !== token) return;
-
-    // 2차: 기본 샘플레이트 컨텍스트로 한 번 더 (일시적 실패 대비)
+    // 1차/2차(폴백): 파일을 한 번만 읽어 두 컨텍스트로 시도
     if (!buf) {
-      try {
-        job.ctx = makeCtx(0);
-        buf = await decodeWith(job.ctx, await file.arrayBuffer());
-      } catch (e) {
-        if (job.ctx) { try { job.ctx.close(); } catch (e2) {} job.ctx = null; }
+      var raw = null;
+      try { raw = await file.arrayBuffer(); } catch (e) { raw = null; }
+      if (my !== token) return;
+
+      if (raw) {
+        try {
+          job.ctx = makeCtx(44100);
+          buf = await decodeWith(job.ctx, raw);
+        } catch (e) {
+          if (job.ctx) { try { job.ctx.close(); } catch (e2) {} job.ctx = null; }
+        }
       }
+
+      if (my !== token) return;
+
+      // 2차: 기본 샘플레이트 컨텍스트로 한 번 더 (배열이 아직 살아 있을 때만)
+      if (!buf && raw && raw.byteLength > 0) {
+        try {
+          job.ctx = makeCtx(0);
+          buf = await decodeWith(job.ctx, raw);
+        } catch (e) {
+          if (job.ctx) { try { job.ctx.close(); } catch (e2) {} job.ctx = null; }
+        }
+      }
+      raw = null;
     }
 
     stopElapsed();
