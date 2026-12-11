@@ -208,8 +208,7 @@ body.is-complete .app { display: none; }
 }
 .btn-reset:active { background: #eceef1; }
 
-/* 완료 화면: 내파일 · 공유하기 · 처음으로 */
-.btn-file { background: var(--save); color: #ffffff; box-shadow: 0 4px 0 var(--save-dark); }
+/* 완료 화면: 공유하기 · 처음으로 */
 .btn-share { background: var(--kakao); color: #191919; box-shadow: 0 4px 0 #d9c400; }
 .btn-home { background: #333a45; color: #ffffff; box-shadow: 0 4px 0 #20252c; }
 
@@ -339,19 +338,58 @@ body.is-complete .app { display: none; }
   height: 54px;
 }
 
+/* 내 파일 아이콘 정의 Sprite — 화면에는 그리지 않는다 */
+.icon-sprite {
+  position: absolute;
+  width: 0;
+  height: 0;
+  overflow: hidden;
+}
+
+/* 문구 옆에 붙는 '내 파일' 앱 아이콘 (누를 수 있는 버튼 아님) */
+.file-icon {
+  flex: none;
+  width: 1.5em;
+  height: 1.5em;
+  display: block;
+}
+
 .ok-strip {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
-  padding: 12px 10px;
+  gap: 10px;
+  padding: 12px 14px;
   border-radius: 16px;
-  background: #ecf8f0;
-  border: 2px solid #b6e0c4;
+  background: #e8f7ee;
   color: #0d5c2c;
   font-size: 22px;
   font-weight: 900;
+  letter-spacing: -0.01em;
+  word-break: keep-all;
 }
+
+/* 자동 저장이 막혔을 때만 보이는 작은 링크 (버튼 모양 아님) */
+.retry-save {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  align-self: center;
+  min-height: 48px;
+  margin: -4px 0 0;
+  padding: 6px 10px;
+  border: 0;
+  background: none;
+  color: var(--save);
+  font: inherit;
+  font-size: 19px;
+  font-weight: 800;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+  cursor: pointer;
+}
+.retry-save .file-icon { width: 1.25em; height: 1.25em; }
 
 .complete-note {
   margin: -4px 0 0;

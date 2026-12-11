@@ -33,7 +33,7 @@
 
     completeAudio: $('completeAudio'),
     completeNote: $('completeNote'),
-    btnFile: $('btnFile'),
+    btnRetrySave: $('btnRetrySave'),
     btnShare: $('btnShare'),
     btnHome: $('btnHome'),
     shareHint: $('shareHint'),
@@ -1251,9 +1251,11 @@
   function showComplete(saved) {
     els.completeAudio.src = job.url || '';
     if (saved === false) {
-      els.completeNote.textContent = '저장 창이 안 떴어요 — 📁 내파일 을 눌러 주세요';
+      els.completeNote.textContent = '자동 저장이 안 됐어요';
+      els.btnRetrySave.hidden = false;
     } else {
       els.completeNote.textContent = job.kind === 'wav' ? 'WAV 파일로 저장했어요' : 'MP3 파일로 저장했어요';
+      els.btnRetrySave.hidden = true;
     }
     els.completeNote.hidden = false;
     els.shareHint.hidden = true;
@@ -1318,10 +1320,15 @@
     initialScreen();
   });
 
-  // 저장 완료 화면: 내파일(다시 저장) · 공유하기 · 처음으로
-  els.btnFile.addEventListener('click', function () {
-    if (saveToDevice()) showToast('📁 내파일에 다시 저장했어요');
-    else showToast('저장하지 못했어요 — 다시 해 주세요');
+  // 자동 저장이 브라우저에 막혔을 때만 보이는 작은 '다시 저장' (평상시에는 숨김)
+  els.btnRetrySave.addEventListener('click', function () {
+    if (saveToDevice()) {
+      els.btnRetrySave.hidden = true;
+      els.completeNote.textContent = job.kind === 'wav' ? 'WAV 파일로 저장했어요' : 'MP3 파일로 저장했어요';
+      showToast('내파일에 저장했어요');
+    } else {
+      showToast('저장하지 못했어요 — 다시 해 주세요');
+    }
   });
 
   els.btnHome.addEventListener('click', function () { els.reset.click(); });

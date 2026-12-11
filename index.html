@@ -20,9 +20,32 @@
 
 <link rel="icon" href="icon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="icon.svg">
-<link rel="stylesheet" href="style.css?v=20261211d">
+<link rel="stylesheet" href="style.css?v=20261211e">
 </head>
 <body>
+
+<!-- 내 파일 아이콘(삼성 '내 파일' 앱 모양) — 문구 옆에 한 번만 그려 재사용 -->
+<svg class="icon-sprite" aria-hidden="true" focusable="false">
+  <defs>
+    <linearGradient id="mfBg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFD05E"/>
+      <stop offset=".55" stop-color="#FBBA2B"/>
+      <stop offset="1" stop-color="#F2A100"/>
+    </linearGradient>
+    <linearGradient id="mfFolder" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset=".6" stop-color="#FFFCF2"/>
+      <stop offset="1" stop-color="#FFF0CC"/>
+    </linearGradient>
+    <filter id="mfShadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="1.4" stdDeviation="1.2" flood-color="#B46A00" flood-opacity=".3"/>
+    </filter>
+  </defs>
+  <symbol id="icoMyFiles" viewBox="0 0 100 100">
+    <rect x="3" y="3" width="94" height="94" rx="27" fill="url(#mfBg)"/>
+    <path d="M23 24 H46 Q50 24 50 28 V34 H77 Q82 34 82 39 V65 Q82 70 77 70 H23 Q18 70 18 65 V29 Q18 24 23 24 Z" fill="url(#mfFolder)" filter="url(#mfShadow)"/>
+  </symbol>
+</svg>
 
 <!-- ① 카톡 인앱 브라우저 안내 -->
 <section class="screen kakao" id="viewKakao" hidden>
@@ -77,13 +100,17 @@
       <audio id="completeAudio" controls playsinline preload="metadata"></audio>
     </div>
 
-    <div class="ok-strip">✅ 내파일에 저장되었습니다</div>
+    <div class="ok-strip">
+      <svg class="file-icon" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><use href="#icoMyFiles"/></svg>
+      <span>내파일에 저장되었어요</span>
+    </div>
     <p class="complete-note" id="completeNote" hidden></p>
+    <button type="button" class="retry-save" id="btnRetrySave" hidden>
+      <svg class="file-icon" viewBox="0 0 100 100" aria-hidden="true" focusable="false"><use href="#icoMyFiles"/></svg>
+      <span>다시 저장하기</span>
+    </button>
 
     <div class="complete-buttons">
-      <button type="button" class="btn btn-file" id="btnFile">
-        <span class="btn-emoji" aria-hidden="true">📁</span> 내파일
-      </button>
       <button type="button" class="btn btn-share" id="btnShare">
         <span class="btn-emoji" aria-hidden="true">💬</span> 공유하기
       </button>
@@ -98,6 +125,6 @@
 </section>
 
 <script src="vendor/lame.min.js"></script>
-<script src="app.js?v=20261211d"></script>
+<script src="app.js?v=20261211e"></script>
 </body>
 </html>
