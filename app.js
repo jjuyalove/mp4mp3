@@ -134,27 +134,53 @@
   }
 
   /* ---------------- 카톡 인앱 브라우저 안내 ---------------- */
-  function chromeUrl() {
-    var u = new URL(location.href);
-    u.hash = '';
-    u.searchParams.set('chrome', '1');
-    return u.href;
+  function isAndroid() { return /Android/i.test(navigator.userAgent); }
+
+  // 카톡 안에서 안드로이드 크롬을 바로 부르는 인텐트 주소.
+  // 크롬이 이 주소를 열면 ?chrome=1 없이 앱 화면이 그대로 나온다.
+  function chromeIntent() {
+    try {
+      var u = new URL(location.href);
+      u.hash = '';
+      u.searchParams.delete('chrome');          // 카톡 안에서 억지로 앱을 열게 만들던 파라미터
+      var scheme = u.protocol === 'http:' ? 'http' : 'https';
+      return 'intent://' + u.host + u.pathname + u.search +
+        '#Intent;scheme=' + scheme + ';package=com.android.chrome;end';
+    } catch (e) {
+      return null;
+    }
   }
 
+  // 카톡이 자동으로 시도하는 한 번. 안드로이드가 아니면 아무 것도 하지 않는다
+  function autoOpenChrome() {
+    if (!isAndroid()) return;                   // 아이폰은 인텐트가 없어 ⋮ 안내를 쓴다
+    var intent = chromeIntent();
+    if (!intent) return;
+    try { location.href = intent; } catch (e) { /* 무시 */ }
+    // 인텐트가 막혀 카톡에 그대로 남아도 크롬용 주소로 넘기지 않는다 —
+    // 카톡 안에서 앱이 열리면 저장이 실패하기 때문. 안내 화면이 그대로 남는다.
+  }
+
+  // '크롬으로 열기' 버튼을 눌렀을 때 (자동 시도가 막힌 경우의 두 번째 기회)
   function openInChrome() {
-    var url = chromeUrl();
-    try {
-      var u = new URL(url);
-      var path = u.host + u.pathname + u.search;
-      var intent = 'intent://' + path + '#Intent;scheme=https;package=com.android.chrome;end';
-      location.href = intent;
-    } catch (e) { /* 무시 */ }
-    // 안드로이드가 아니거나 인텐트가 안 먹는 경우: 1.2초 뒤 크롬용 주소로 이동
-    setTimeout(function () { location.href = url; }, 1200);
-    // 그래도 카톡에 남아 있으면 ⋮ 안내를 진하게
-    setTimeout(function () {
-      if (/KAKAOTALK/i.test(navigator.userAgent)) els.chromeHint.classList.add('is-urgent');
-    }, 2600);
+    if (isAndroid()) {
+      var intent = chromeIntent();
+      if (intent) {
+        try { location.href = intent; } catch (e) { /* 무시 */ }
+        return;
+      }
+    }
+    // 아이폰 등 인텐트를 못 쓰는 경우: 오른쪽 위 ⋮ 안내를 진하게
+    els.chromeHint.classList.add('is-urgent');
+  }
+
+  // 첫 화면이 다 그려진 뒤에 한 번 부른다 (그리기 전에 넘기면 막혔을 때 안내 화면이 덜 그려진다)
+  function scheduleAutoChrome() {
+    var sent = false;
+    function go() { if (sent) return; sent = true; autoOpenChrome(); }
+    if (document.readyState === 'complete') { setTimeout(go, 0); return; }
+    window.addEventListener('load', function () { setTimeout(go, 0); }, { once: true });
+    setTimeout(go, 400);                // load를 오래 기다리지는 않는다
   }
 
   function bootView() {
@@ -163,10 +189,13 @@
     if (isKakao && !forceChrome) {
       els.viewKakao.hidden = false;
       els.viewApp.hidden = true;
-    } else {
-      els.viewKakao.hidden = true;
-      els.viewApp.hidden = false;
+      // 카톡 링크를 누르자마자 크롬으로 넘어가도록 한 번 자동으로 시도한다.
+      // 막혀서 카톡에 남으면 이 안내 화면이 그대로 남아 '크롬으로 열기' 버튼을 쓴다.
+      scheduleAutoChrome();
+      return;
     }
+    els.viewKakao.hidden = true;
+    els.viewApp.hidden = false;
   }
 
   /* ================= MP4(ISOBMFF) 빠른 길 =================
