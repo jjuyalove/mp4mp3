@@ -178,6 +178,16 @@
    */
   var ASC_RATES = [96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350];
 
+  /* 읽기 예산
+   * 안드로이드 크롬의 content:// 영상은 file.slice() 한 번마다 IPC 비용이 붙어서,
+   * 오디오 바이트만 잘게 수천 번 읽으면 몇십 초가 걸린다.
+   * 그래서 '몇십 번의 넓은 구간'으로 읽고 그 안에서 오디오 샘플만 골라 쓴다.
+   * (영상 바이트는 읽기만 하고 디코더에는 넘기지 않는다) */
+  var MAX_READS = 40;          // slice() 요청 수 상한
+  var PIECE_MIN = 1 << 20;     // 조각 최소 1MB
+  var PIECE_MAX = 12 << 20;    // 조각 최대 12MB (한 번에 메모리에 잡히는 양)
+  var SMALL_FILE = 16 << 20;   // 16MB 이하 파일은 통째로 한 번에
+
   function isoLike(file) {
     var n = (file.name || '').toLowerCase();
     if (/\.(mp4|m4v|mov|m4a|3gp|3g2)$/.test(n)) return true;
@@ -321,6 +331,15 @@
     return dur / ts;
   }
 
+  // mvhd가 없거나 64비트 길이를 쓰는 파일을 위해, 오디오 시간표(stts)로 길이를 구한다
+  function trackSeconds(audio) {
+    if (!audio || !audio.timescale) return null;
+    var units = 0;
+    for (var i = 0; i < audio.stts.length; i++) units += audio.stts[i].count * audio.stts[i].delta;
+    var sec = units / audio.timescale;
+    return sec > 0 && isFinite(sec) ? sec : null;
+  }
+
   function parseStbl(u8, stbl, mdhd) {
     var kids = boxesIn(u8, stbl.body, stbl.end);
     var stsd = pickBox(kids, 'stsd'), stts = pickBox(kids, 'stts'), stsc = pickBox(kids, 'stsc');
@@ -459,9 +478,98 @@
       } catch (e) {
         info.audio = null;
       }
-      if (info.audio) return info;
+      if (info.audio) {
+        if (!info.duration) info.duration = trackSeconds(info.audio);
+        return info;
+      }
     }
     return info;
+  }
+
+  /* 오디오 청크를 '읽기 조각'으로 묶는다.
+   *  - 조각 수 ≤ MAX_READS,  조각 크기 ≤ PIECE_MAX
+   *  - 청크 경계에서만 자르므로 샘플 하나가 두 조각에 걸치지 않는다 */
+  function planReads(chunks, fileSize) {
+    var out = [];
+    var n = chunks.length;
+    if (!n || !fileSize) return out;
+
+    // 작은 파일은 통째로 한 번에
+    if (fileSize <= SMALL_FILE) {
+      var all = [];
+      for (var i0 = 0; i0 < n; i0++) all.push(i0);
+      out.push({ start: 0, end: fileSize, chunks: all });
+      return out;
+    }
+
+    // 1) 서로 붙어 있는 청크는 먼저 하나로
+    var groups = [];
+    for (var i = 0; i < n; i++) {
+      var c = chunks[i];
+      var cEnd = c.offset + c.bytes;
+      var last = groups[groups.length - 1];
+      if (last && c.offset <= last.end) {
+        if (cEnd > last.end) last.end = cEnd;
+        last.chunks.push(i);
+      } else {
+        groups.push({ start: c.offset, end: cEnd, chunks: [i] });
+      }
+    }
+
+    // 2) 조각이 너무 많으면 작은 간격(그 사이 영상 데이터)부터 차례로 합친다.
+    //    작은 것부터 합쳐야 읽는 양이 가장 적다.
+    var over = groups.length - MAX_READS;
+    if (over > 0) {
+      var gaps = [];
+      for (var g = 1; g < groups.length; g++) gaps.push({ at: g, gap: groups[g].start - groups[g - 1].end });
+      gaps.sort(function (a, b) { return a.gap - b.gap; });
+      var limit = gaps[Math.min(over, gaps.length) - 1].gap;
+      var merged = [];
+      for (var g2 = 0; g2 < groups.length; g2++) {
+        var cur = groups[g2];
+        var prev = merged[merged.length - 1];
+        if (prev && cur.start - prev.end <= limit) {
+          if (cur.end > prev.end) prev.end = cur.end;
+          for (var q = 0; q < cur.chunks.length; q++) prev.chunks.push(cur.chunks[q]);
+        } else {
+          merged.push(cur);
+        }
+      }
+      groups = merged;
+    }
+
+    // 3) 한 조각이 너무 크면 청크 경계에서 다시 자른다 (메모리 상한)
+    var total = 0;
+    for (var t = 0; t < groups.length; t++) total += groups[t].end - groups[t].start;
+    var piece = Math.max(PIECE_MIN, Math.min(PIECE_MAX, Math.ceil(total / MAX_READS)));
+
+    for (var gi = 0; gi < groups.length; gi++) {
+      var grp = groups[gi];
+      var pk = null;
+      for (var ci = 0; ci < grp.chunks.length; ci++) {
+        var id = grp.chunks[ci];
+        var ch = chunks[id];
+        var chEnd = ch.offset + ch.bytes;
+        if (!pk) {
+          pk = { start: ch.offset, end: chEnd, chunks: [id] };
+        } else if (chEnd - pk.start <= piece) {
+          if (ch.offset < pk.start) pk.start = ch.offset;
+          if (chEnd > pk.end) pk.end = chEnd;
+          pk.chunks.push(id);
+        } else {
+          out.push(pk);
+          pk = { start: ch.offset, end: chEnd, chunks: [id] };
+        }
+      }
+      if (pk) out.push(pk);
+    }
+
+    // 파일 끝을 넘지 않게
+    for (var oi = 0; oi < out.length; oi++) {
+      if (out[oi].start > fileSize) out[oi].start = fileSize;
+      if (out[oi].end > fileSize) out[oi].end = fileSize;
+    }
+    return out;
   }
 
   function drainDecoder(dec, low) {
@@ -545,7 +653,7 @@
         if (!f || !nch) return;
         if (!chans) {
           chans = [];
-          for (var c0 = 0; c0 < nch; c0++) chans.push(new Float32Array(Math.max(estFrames, f)));
+          for (var c0 = 0; c0 < nch; c0++) chans.push(new Float32Array(Math.max(Math.min(estFrames, rate * 300), f)));
         }
         if (filled + f > chans[0].length) growTo(filled + f);
         for (var c = 0; c < nch; c++) {
@@ -576,32 +684,21 @@
     var si = 0, painted = 0;
     var total = audio.totalSamples || 1;
 
-    // 오디오 청크를 '읽기 단위'로 묶는다 (붙어 있는 청크만, 영상 구간은 건드리지 않음)
-    var units = [];
-    for (var ui = 0; ui < chunks.length; ui++) {
-      var uc = chunks[ui];
-      var uEnd = uc.offset + uc.bytes;
-      var prev = units[units.length - 1];
-      if (prev && uc.offset >= prev.end && uc.offset - prev.end <= 1024 && uEnd - prev.start <= 512 * 1024) {
-        prev.end = uEnd;
-        prev.chunks.push(ui);
-      } else {
-        units.push({ start: uc.offset, end: uEnd, chunks: [ui] });
-      }
+    // 오디오 바이트를 몇십 번의 넓은 구간으로 묶어 읽는다 (content:// IPC 절약)
+    var plan = planReads(chunks, file.size);
+    var planBytes = 0;
+    for (var pi0 = 0; pi0 < plan.length; pi0++) planBytes += plan[pi0].end - plan[pi0].start;
+    var avgPiece = planBytes / Math.max(1, plan.length);
+    // 동시에 미리 읽어 둘 조각 수 (한 조각이 크면 적게 — 메모리 30MB 남짓으로 묶는다)
+    var AHEAD = Math.max(2, Math.min(4, Math.floor((30 << 20) / Math.max(PIECE_MIN, avgPiece))));
+    var readCount = 0;
+
+    function readPiece(p) {
+      readCount++;
+      return readBytes(file, p.start, p.end);
     }
 
-    // 읽기는 여러 개를 동시에 요청해 기다리는 시간을 겹치고, 디코딩은 순서대로
-    var BATCH = 80;
-    function readUnits(from) {
-      var jobs = [];
-      for (var j = from; j < Math.min(from + BATCH, units.length); j++) {
-        var u = units[j];
-        jobs.push(readBytes(file, u.start, u.end));
-      }
-      return Promise.all(jobs);
-    }
-
-    function decodeUnit(u, data) {
+    function decodePiece(u, data) {
       for (var qi = 0; qi < u.chunks.length; qi++) {
         var ch = chunks[u.chunks[qi]];
         var pos = ch.offset - u.start;
@@ -623,21 +720,28 @@
       }
     }
 
-    try {
-      var nextRead = readUnits(0);
-      for (var from = 0; from < units.length; from += BATCH) {
-        var buffers = await nextRead;
-        if (my !== token) throw cancelled();
-        var to = Math.min(from + BATCH, units.length);
-        nextRead = to < units.length ? readUnits(to) : null;
+    // 읽기는 AHEAD개까지 미리 요청해 기다리는 시간을 겹치고, 디코딩은 순서대로
+    var queue = [];
+    var nextPiece = 0;
+    function fill() {
+      while (queue.length < AHEAD && nextPiece < plan.length) {
+        queue.push(readPiece(plan[nextPiece++]));
+      }
+    }
 
-        for (var bi = 0; bi < buffers.length; bi++) {
-          decodeUnit(units[from + bi], buffers[bi]);
-          if (dec.decodeQueueSize > 64) await drainDecoder(dec, 32);
-          else if ((bi & 3) === 3) await tick();          // 읽기 콜백이 끼어들 틈
-          if (my !== token) throw cancelled();
-        }
-        buffers = null;
+    try {
+      fill();
+      for (var pi = 0; pi < plan.length; pi++) {
+        if (my !== token) throw cancelled();
+        var pending = queue.shift();
+        var data = await pending;
+        if (my !== token) throw cancelled();
+        fill();                                   // 다음 조각을 미리 요청
+
+        decodePiece(plan[pi], data);
+        data = null;                              // 다 쓴 조각은 바로 버린다
+        if (dec.decodeQueueSize > 64) await drainDecoder(dec, 32);
+        else await tick();
 
         if (performance.now() - painted > 70) {
           painted = performance.now();
@@ -645,11 +749,25 @@
         }
       }
 
+      // 남은 디코딩을 모두 내보낸다.
+      // 크롬은 대기 중인 입력이 많으면 flush()가 마지막 출력 콜백보다 먼저 끝나기도 해서,
+      // 소리 길이가 더 안 늘어날 때까지(최대 1.2초) 조금 더 기다린다.
       await dec.flush();
+      var seenFilled = -1, quiet = 0;
+      for (var wq = 0; wq < 60 && quiet < 3; wq++) {
+        if (filled === seenFilled && dec.decodeQueueSize === 0) quiet++;
+        else { quiet = 0; seenFilled = filled; }
+        await sleep(20);
+      }
     } finally {
       try { dec.close(); } catch (e4) {}
     }
 
+    if (window.console && console.info) {
+      console.info('mp4mp3: 읽기 ' + readCount + '회 · ' + (planBytes / 1048576).toFixed(1) + 'MB · 디코딩 ' +
+        (filled / (outRate || rate)).toFixed(1) + '초 · 샘플 ' + si + '/' + total + ' · 조각 ' +
+        plan.length + ' · 앞읽기 ' + AHEAD);
+    }
     if (my !== token) throw cancelled();
     if (failure) throw new Error(failure);
     if (!filled || !chans) throw new Error('디코딩된 소리 없음');
@@ -928,8 +1046,18 @@
     // MP4/MOV는 moov만 읽어 길이를 바로 알 수 있어 video 메타데이터 대기를 건너뛴다
     var iso = null;
     if (isoLike(file)) {
-      try { iso = await probeIso(file); } catch (e) { iso = null; }
+      try {
+        iso = await probeIso(file);
+      } catch (e) {
+        iso = null;
+        if (window.console && console.info) console.info('mp4mp3: moov 확인 실패 —', e && e.message);
+      }
       if (my !== token) return;
+      if (window.console && console.info) {
+        console.info('mp4mp3: moov ' + (iso ? '찾음' : '없음') +
+          ' · 오디오 표 ' + (iso && iso.audio ? '찾음(샘플 ' + iso.audio.totalSamples + ')' : '없음') +
+          ' · 길이 ' + (iso && iso.duration ? Math.round(iso.duration) + '초' : '모름'));
+      }
     }
 
     var guessed = (iso && iso.duration) || await readDuration(file);
