@@ -187,7 +187,7 @@ body.is-complete .app { display: none; }
   filter: brightness(0.9);
 }
 
-/* ① 갤러리에서 영상 고르기 */
+/* ① 영상선택(mp3 변환) */
 .btn-pick {
   background: var(--pick);
   color: #ffffff;
@@ -200,21 +200,7 @@ body.is-complete .app { display: none; }
   pointer-events: none;
 }
 
-/* ② 소리 저장하기 */
-.btn-save {
-  background: var(--save);
-  color: #ffffff;
-  box-shadow: 0 4px 0 var(--save-dark);
-}
-.btn-save:disabled {
-  background: var(--off-bg);
-  color: var(--off-ink);
-  box-shadow: none;
-  cursor: default;
-}
-.btn-save:disabled:active { transform: none; filter: none; }
-
-/* ③ 다시 하기 */
+/* ② 다시 하기 */
 .btn-reset {
   background: #ffffff;
   color: #111318;
@@ -222,7 +208,8 @@ body.is-complete .app { display: none; }
 }
 .btn-reset:active { background: #eceef1; }
 
-/* 공유 / 처음으로 */
+/* 완료 화면: 내파일 · 공유하기 · 처음으로 */
+.btn-file { background: var(--save); color: #ffffff; box-shadow: 0 4px 0 var(--save-dark); }
 .btn-share { background: var(--kakao); color: #191919; box-shadow: 0 4px 0 #d9c400; }
 .btn-home { background: #333a45; color: #ffffff; box-shadow: 0 4px 0 #20252c; }
 
@@ -378,6 +365,33 @@ body.is-complete .app { display: none; }
   display: flex;
   flex-direction: column;
   gap: 10px;
+}
+
+/* 내파일을 다시 눌렀을 때 짧게 뜨는 확인 (배치에 영향을 주지 않게 띄워 둔다) */
+.file-toast {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom));
+  z-index: 70;
+  margin: 0;
+  padding: 12px 20px;
+  width: max-content;
+  max-width: calc(100vw - 32px);
+  border-radius: 999px;
+  background: var(--save);
+  color: #ffffff;
+  font-size: 18px;
+  font-weight: 800;
+  text-align: center;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, .22);
+  pointer-events: none;
+  transform: translateX(-50%);
+  animation: toast-in .18s ease-out;
+}
+
+@keyframes toast-in {
+  from { opacity: 0; transform: translateX(-50%) translateY(14px); }
+  to   { opacity: 1; transform: translateX(-50%) translateY(0); }
 }
 
 .share-hint {

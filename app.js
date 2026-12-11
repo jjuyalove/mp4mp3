@@ -20,7 +20,6 @@
 
     input: $('fileInput'),
     pick: $('pickBtn'),
-    save: $('saveBtn'),
     reset: $('resetBtn'),
 
     card: $('card'),
@@ -34,9 +33,11 @@
 
     completeAudio: $('completeAudio'),
     completeNote: $('completeNote'),
+    btnFile: $('btnFile'),
     btnShare: $('btnShare'),
     btnHome: $('btnHome'),
-    shareHint: $('shareHint')
+    shareHint: $('shareHint'),
+    fileToast: $('fileToast')
   };
 
   /* ---------------- 상태 ---------------- */
@@ -108,7 +109,6 @@
     els.pick.classList.toggle('is-off', on);
     els.pick.setAttribute('aria-disabled', on ? 'true' : 'false');
     els.pick.tabIndex = on ? -1 : 0;
-    els.save.disabled = on || !job.blob;
     // '다시 하기'는 처리 중에도 살아 있어 언제든 처음으로 돌아갈 수 있다
   }
 
@@ -1177,13 +1177,16 @@
       if (job.ctx) { try { job.ctx.close(); } catch (e) {} job.ctx = null; }
 
       progressOff();
-      if (made.kind === 'mp3') {
-        setStatus('✅', '소리 준비됐어요!', '아래 💾 소리 저장하기 를 눌러 주세요', 'ok');
-      } else {
-        setStatus('✅', '소리 준비됐어요!', 'MP3 대신 WAV 파일로 만들었어요. 저장해 주세요', 'ok');
-      }
+
+      // 단계 통합: 여기서 사람 손을 기다리지 않고 바로 내 파일에 저장한 뒤 완료 화면으로 넘어간다
+      setStatus('💾', '내파일에 저장하는 중이에요…', job.name, 'ok');
       setBusy(false);
-      els.save.disabled = false;
+      await tick();                     // '저장하는 중' 글자가 먼저 보이게
+      if (my !== token) return;
+      var saved = saveToDevice();
+      await sleep(200);                 // 브라우저 저장 창이 뜰 틈을 준다
+      if (my !== token) return;
+      showComplete(saved);
     } catch (e) {
       if (e && e.cancelled) return;
       if (window.console && console.error) console.error(e);
@@ -1222,13 +1225,40 @@
     setTimeout(function () { a.remove(); }, 500);
   }
 
+  // 완성된 소리 파일을 내 파일(다운로드)에 저장한다
+  function saveToDevice() {
+    if (!job.blob) return false;
+    try { download(job.name, job.blob); return true; }
+    catch (e) { if (window.console && console.error) console.error(e); return false; }
+  }
+
   /* ---------------- 완료 화면 ---------------- */
-  function showComplete() {
+  var toastTimer = null;
+
+  function showToast(msg) {
+    if (!els.fileToast) return;
+    els.fileToast.textContent = msg;
+    els.fileToast.hidden = false;
+    if (toastTimer) clearTimeout(toastTimer);
+    toastTimer = setTimeout(function () { els.fileToast.hidden = true; toastTimer = null; }, 2600);
+  }
+
+  function hideToast() {
+    if (toastTimer) { clearTimeout(toastTimer); toastTimer = null; }
+    if (els.fileToast) els.fileToast.hidden = true;
+  }
+
+  function showComplete(saved) {
     els.completeAudio.src = job.url || '';
-    els.completeNote.textContent = job.kind === 'wav' ? 'WAV 파일로 저장했어요' : 'MP3 파일로 저장했어요';
+    if (saved === false) {
+      els.completeNote.textContent = '저장 창이 안 떴어요 — 📁 내파일 을 눌러 주세요';
+    } else {
+      els.completeNote.textContent = job.kind === 'wav' ? 'WAV 파일로 저장했어요' : 'MP3 파일로 저장했어요';
+    }
     els.completeNote.hidden = false;
     els.shareHint.hidden = true;
     els.shareHint.textContent = '';
+    hideToast();
     els.viewComplete.hidden = false;
     document.body.classList.add('is-complete');
     window.scrollTo(0, 0);
@@ -1237,6 +1267,7 @@
   function hideComplete() {
     els.viewComplete.hidden = true;
     document.body.classList.remove('is-complete');
+    hideToast();
     try { els.completeAudio.pause(); } catch (e) {}
     els.completeAudio.removeAttribute('src');
   }
@@ -1276,21 +1307,6 @@
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); els.input.click(); }
   });
 
-  els.save.addEventListener('click', async function () {
-    if (busy || !job.blob) return;
-    var my = token;
-    setBusy(true);
-    setStatus('💾', '저장하는 중이에요…', job.name);
-    progressIndet();
-    await sleep(320);
-    if (my !== token) return;
-    try { download(job.name, job.blob); } catch (e) { if (window.console) console.error(e); }
-    progressOff();
-    setStatus('🎉', '저장했어요!', job.name, 'ok');
-    setBusy(false);
-    showComplete();
-  });
-
   els.reset.addEventListener('click', function () {
     token++;                        // 진행 중인 작업 취소
     busy = false;
@@ -1300,6 +1316,12 @@
     job.name = '';
     els.input.value = '';
     initialScreen();
+  });
+
+  // 저장 완료 화면: 내파일(다시 저장) · 공유하기 · 처음으로
+  els.btnFile.addEventListener('click', function () {
+    if (saveToDevice()) showToast('📁 내파일에 다시 저장했어요');
+    else showToast('저장하지 못했어요 — 다시 해 주세요');
   });
 
   els.btnHome.addEventListener('click', function () { els.reset.click(); });
